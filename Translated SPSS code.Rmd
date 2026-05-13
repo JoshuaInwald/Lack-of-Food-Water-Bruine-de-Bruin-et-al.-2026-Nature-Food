@@ -1,0 +1,1006 @@
+---
+title: "Food and Water Insecurity World Risk Poll"
+author: "Josh Inwald"
+date: "2026-02-23"
+---
+
+## Data loading
+```{r LoadingAndPackages}
+#Load packages necessary for data cleaning
+
+library(readxl)
+library(lmtest)
+library(clubSandwich)
+library(ggplot2)
+library(tidyverse) #needed for data cleaning
+library(survey) #needed for missing data analysis
+library(lme4)
+library(dplyr)
+library(stats)
+library(ggplot2)
+library(Hmisc)
+library(mirt)
+library(haven)
+setwd("~/Documents/Food and Water Insecurity") #set working directory to data file location
+```
+
+```{r DataCleaning}
+wrp <- haven::read_sav("lrf_wrp_2021_full_data.sav") #import correctly-named Lloyd's Register Foundation World Risk Poll SAV datafile 
+wrp <- wrp[wrp$Year == 2021, , drop = FALSE] #2021 data only
+colnames(wrp)
+
+wrp <- wrp %>%
+
+  # ── FOOD & WATER INSECURITY (Q22B, Q22C) ────────────────────────────────────
+  # 1=yes, 0=no/does not apply/DK, 99=missing
+  mutate(
+    nocleanwater = case_when(
+      Q22B %in% c(1)           ~ 1,
+      Q22B %in% c(2, 97, 98)   ~ 0,
+      TRUE                      ~ NA_real_
+    ),
+    nofood = case_when(
+      Q22C %in% c(1)           ~ 1,
+      Q22C %in% c(2, 97, 98)   ~ 0,
+      TRUE                      ~ NA_real_
+    ),
+
+    # Missing flags: 1=refused(99), 0=any valid response
+    nocleanwater_miss = if_else(Q22B %in% c(1, 2, 97, 98, 4), 0, 1),
+    nofood_miss       = if_else(Q22C %in% c(1, 2, 97, 98, 4), 0, 1),
+
+    # Combined variable: 1=neither, 2=both, 3=water only, 4=food only
+    foodwaterinsecure = case_when(
+      nofood == 0 & nocleanwater == 0 ~ 1,
+      nofood == 1 & nocleanwater == 1 ~ 2,
+      nofood == 0 & nocleanwater == 1 ~ 3,
+      nofood == 1 & nocleanwater == 0 ~ 4
+    ),
+
+    # Dummy variables for each category
+    neither    = if_else(nofood == 0 & nocleanwater == 0, 1, 0, missing = NA_real_),
+    both       = if_else(nofood == 1 & nocleanwater == 1, 1, 0, missing = NA_real_),
+    wateralone = if_else(nofood == 0 & nocleanwater == 1, 1, 0, missing = NA_real_),
+    foodalone  = if_else(nofood == 1 & nocleanwater == 0, 1, 0, missing = NA_real_)
+  ) %>%
+
+  # ── EXPERIENCED HARM FROM WATER (Q5B) ───────────────────────────────────────
+  # 1/3=personally experienced → 1; 2/4/98=no or DK → 0; 99=missing
+  mutate(
+    waterharm = case_when(
+      Q5B %in% c(1, 3)     ~ 1,
+      Q5B %in% c(2, 4, 98) ~ 0,
+      TRUE                  ~ NA_real_
+    ),
+    waterharm_miss = if_else(Q5B %in% c(1, 2, 3, 4, 98), 0, 1)
+  ) %>%
+
+  # ── EXPERIENCED HARM FROM FOOD (Q5A) ────────────────────────────────────────
+  mutate(
+    foodharm = case_when(
+      Q5A %in% c(1, 3)     ~ 1,
+      Q5A %in% c(2, 4, 98) ~ 0,
+      TRUE                  ~ NA_real_
+    ),
+    foodharm_miss = if_else(Q5A %in% c(1, 2, 3, 4, 98), 0, 1)
+  ) %>%
+
+  # ── WORRY ABOUT FOOD SAFETY (Q4A) ───────────────────────────────────────────
+  # 1/2=worried → 1; 3/98=not worried/DK → 0; 99=missing
+  mutate(
+    foodworry = case_when(
+      Q4A %in% c(1, 2) ~ 1,
+      Q4A %in% c(3, 98) ~ 0,
+      TRUE               ~ NA_real_
+    ),
+    foodworry_miss = if_else(Q4A %in% c(1, 2, 3, 98), 0, 1)
+  ) %>%
+
+  # ── INCOME QUINTILES (INCOME_5) ──────────────────────────────────────────────
+  mutate(
+    incomeq1    = if_else(INCOME_5 == 1, 1, 0, missing = NA_real_),
+    incomeq2    = if_else(INCOME_5 == 2, 1, 0, missing = NA_real_),
+    incomeq3    = if_else(INCOME_5 == 3, 1, 0, missing = NA_real_),
+    incomeq4    = if_else(INCOME_5 == 4, 1, 0, missing = NA_real_),
+    incomeq5    = if_else(INCOME_5 == 5, 1, 0, missing = NA_real_),
+    income_miss = if_else(INCOME_5 %in% 1:5, 0, 1)
+  ) %>%
+
+  # ── GENDER ───────────────────────────────────────────────────────────────────
+  mutate(
+    female      = case_when(Gender == 1 ~ 0, Gender == 2 ~ 1, TRUE ~ NA_real_),
+    gender_miss = if_else(Gender %in% c(1, 2), 0, 1)
+  ) %>%
+
+  # ── CHILDREN IN HOUSEHOLD ────────────────────────────────────────────────────
+  mutate(
+    child      = case_when(
+      ChildrenInHousehold == 1          ~ 0,
+      ChildrenInHousehold %in% c(2:6)  ~ 1,
+      TRUE                              ~ NA_real_
+    ),
+    child_miss = if_else(ChildrenInHousehold %in% 1:6, 0, 1)
+  ) %>%
+
+  # ── HOUSEHOLD SIZE ───────────────────────────────────────────────────────────
+  mutate(
+    hhsize = case_when(
+      HouseholdSize == 1          ~ 1,
+      HouseholdSize == 2          ~ 2,
+      HouseholdSize %in% c(3, 4) ~ 3,
+      TRUE                        ~ NA_real_
+    ),
+    hhsize_miss = if_else(HouseholdSize %in% 1:4, 0, 1),
+    hhsize1     = if_else(hhsize == 1, 1, 0, missing = NA_real_),
+    hhsize2     = if_else(hhsize == 2, 1, 0, missing = NA_real_),
+    hhsize3     = if_else(hhsize == 3, 1, 0, missing = NA_real_)
+  ) %>%
+
+  # ── URBANICITY ───────────────────────────────────────────────────────────────
+  mutate(
+    ruralWBB   = case_when(
+      Urbanicity == 1 ~ 1,
+      Urbanicity == 2 ~ 0,
+      TRUE            ~ NA_real_
+    ),
+    rural_miss = if_else(Urbanicity %in% c(1, 2), 0, 1)
+  ) %>%
+
+  # ── AGE ──────────────────────────────────────────────────────────────────────
+  # 99=99+ (valid), 100=refused (missing)
+  mutate(
+    agewbb     = if_else(Age <= 99, Age, NA_real_),
+    olderadult = if_else(agewbb >= 65, 1, 0, missing = NA_real_),
+    adolescent = if_else(agewbb <  25, 1, 0, missing = NA_real_),
+    adult      = if_else(agewbb >= 25 & agewbb < 65, 1, 0, missing = NA_real_),
+    age3       = case_when(
+      adolescent == 1 ~ 1,
+      adult == 1      ~ 2,
+      olderadult == 1 ~ 3
+    ),
+    age_miss   = if_else(Age %in% 15:99, 0, 1)
+  ) %>%
+
+  # ── EDUCATION ────────────────────────────────────────────────────────────────
+  mutate(
+    college      = case_when(
+      Education == 3              ~ 1,
+      Education %in% c(1, 2)     ~ 0,
+      TRUE                        ~ NA_real_
+    ),
+    hs           = case_when(
+      Education == 2              ~ 1,
+      Education %in% c(1, 3)     ~ 0,
+      TRUE                        ~ NA_real_
+    ),
+    elementary   = case_when(
+      Education == 1              ~ 1,
+      Education %in% c(2, 3)     ~ 0,
+      TRUE                        ~ NA_real_
+    ),
+    educationWBB = case_when(
+      Education %in% 1:3 ~ Education,
+      TRUE               ~ NA_real_
+    ),
+    edu_miss     = if_else(Education %in% 1:3, 0, 1)
+  ) %>%
+
+  # ── COUNTRY INCOME LEVEL ─────────────────────────────────────────────────────
+  # Venezuela (code 9) recoded as upper-middle income (3)
+  mutate(
+    wb2021 = case_when(
+      CountryIncomeLevel2021 %in% 1:4 ~ CountryIncomeLevel2021,
+      CountryIncomeLevel2021 == 9     ~ 3,
+      TRUE                            ~ NA_real_
+    ),
+    lowincomecountry     = if_else(wb2021 == 1, 1, 0, missing = NA_real_),
+    lowmidincomecountry  = if_else(wb2021 == 2, 1, 0, missing = NA_real_),
+    highmidincomecountry = if_else(wb2021 == 3, 1, 0, missing = NA_real_),
+    highincomecountry    = if_else(wb2021 == 4, 1, 0, missing = NA_real_)
+  )
+
+```
+
+```{r MissingData}
+# ── TOTAL MISSING RESPONSES ACROSS MODELED VARIABLES ──────────────────────────
+
+wrp <- wrp %>%
+  mutate(
+    anymiss = if_else(
+      nofood_miss == 1 | nocleanwater_miss == 1 | foodharm_miss == 1 |
+      foodworry_miss == 1 | income_miss == 1 | gender_miss == 1 |
+      child_miss == 1 | rural_miss == 1 | age_miss == 1 | edu_miss == 1,
+      1, 0
+    ),
+    mainQ_miss = if_else(
+      nofood_miss == 1 | nocleanwater_miss == 1 |
+      foodharm_miss == 1 | foodworry_miss == 1,
+      1, 0
+    )
+  )
+
+# ── FREQUENCIES: unweighted then weighted ─────────────────────────────────────
+
+# Unweighted
+table(wrp$anymiss)
+
+# Weighted (using PROJWT_2021)
+wrp_svy <- svydesign(ids = ~1, data = wrp, weights = ~PROJWT_2021)
+svytable(~anymiss, design = wrp_svy)
+
+# ── CROSSTABS: anymiss by key variables ───────────────────────────────────────
+
+# Helper function for column-percent crosstabs
+col_crosstab <- function(var) {
+  tab <- table(wrp$anymiss, wrp[[var]])
+  prop.table(tab, margin = 2) * 100  # column percentages
+}
+
+col_crosstab("nofood")
+col_crosstab("nocleanwater")
+col_crosstab("foodwaterinsecure")
+col_crosstab("INCOME_5")
+col_crosstab("wb2021")
+col_crosstab("GlobalRegion")
+col_crosstab("Country")
+
+```
+
+```{r ModelsTable1Table2}
+# ── FILTER: complete cases only ───────────────────────────────────────────────
+wrp_complete <- wrp %>% filter(anymiss == 0)
+
+# ── ROUND WEIGHTS: round weights to allow for logistic models to fit ───────────────────────────────────────────────
+wrp_complete$MultinationalWeights <- round(wrp_complete$PROJWT_2021 / 100,0) 
+
+# lookup vectors to translate numeric codes to labels
+income_labels <- c("1" = "Low Income", "2" = "Lower-middle Income", "3" = "Upper-middle Income", "4" = "High Income")
+
+region_labels <- c("1" = "Eastern Africa", "2" = "Central/Western Africa", "3" = "North Africa",
+                   "4" = "Southern Africa", "5" = "Latin America & Caribbean", "6" = "Northern America",
+                   "7" = "Central Asia", "8" = "East Asia", "9" = "South-eastern Asia",
+                   "10" = "South Asia", "11" = "Middle East", "12" = "Eastern Europe",
+                   "13" = "Northern/Western Europe", "14" = "Southern Europe", "15" = "Australia & New Zealand")
+
+#Necessary to get standard errors to extract properly from fitted models
+detach("package:mirt", unload = TRUE)
+
+# =============================================================================
+# TABLE 1: DOES WATER INSECURITY PREDICT FOOD INSECURITY?
+# =============================================================================
+results <- data.frame()
+
+# note: verify the above numeric-to-region mapping matches your actual dataset
+
+# Overall model
+m_table1 <- glmer(nofood ~ nocleanwater + elementary + hs + adolescent + adult + female + ruralWBB +
+                    child + hhsize2 + hhsize3 + incomeq1 + incomeq2 + incomeq3 + incomeq4 +
+                    lowincomecountry + lowmidincomecountry + highmidincomecountry +
+                    (1 | Country),
+                  data = wrp_complete, family = binomial, weights = MultinationalWeights,
+                  control = glmerControl(optimizer = "bobyqa"), nAGQ = 10)
+
+# --- Robust (sandwich) SEs clustered by Country, matching SPSS COVB=ROBUST ---
+X        <- model.matrix(m_table1)
+fitted_  <- fitted(m_table1)
+y        <- as.numeric(model.response(model.frame(m_table1)))
+w        <- wrp_complete$MultinationalWeights  # use directly from data, not S4 slot
+resid_w  <- w * (y - fitted_)
+bread    <- as.matrix(vcov(m_table1))
+
+meat <- matrix(0, ncol(X), ncol(X))
+for (cl in unique(wrp_complete$Country)) {
+  idx  <- which(wrp_complete$Country == cl)
+  S_cl <- colSums(resid_w[idx] * X[idx, , drop = FALSE])
+  meat <- meat + outer(S_cl, S_cl)
+}
+
+vcov_robust <- bread %*% meat %*% bread
+se_robust   <- sqrt(diag(vcov_robust))
+# ------------------------------------------------------------------------------
+
+tab    <- cbind(Est = fixef(m_table1), LL = fixef(m_table1) - 1.96 * se_robust, UL = fixef(m_table1) + 1.96 * se_robust)
+or_row <- as.data.frame(t(exp(tab["nocleanwater", ])))
+or_row$group <- "Global"
+or_row$n     <- nrow(wrp_complete)
+results      <- rbind(results, or_row)
+
+
+# By country income level
+for (i in sort(unique(wrp_complete$wb2021))) {
+  dat <- wrp_complete %>% filter(wb2021 == i)
+  m <- glmer(nofood ~ nocleanwater + elementary + hs + adolescent + adult + female + ruralWBB +
+               child + hhsize2 + hhsize3 + incomeq1 + incomeq2 + incomeq3 + incomeq4 +
+               lowincomecountry + lowmidincomecountry + highmidincomecountry +
+               (1 | Country),
+             data = dat, family = binomial, weights = MultinationalWeights,
+             control = glmerControl(optimizer = "bobyqa"), nAGQ = 10)
+
+  X       <- model.matrix(m)
+  fitted_ <- fitted(m)
+  y       <- as.numeric(model.response(model.frame(m)))
+  w       <- dat$MultinationalWeights
+  resid_w <- w * (y - fitted_)
+  bread   <- as.matrix(vcov(m))
+  meat    <- matrix(0, ncol(X), ncol(X))
+  for (cl in unique(dat$Country)) {
+    idx  <- which(dat$Country == cl)
+    S_cl <- colSums(resid_w[idx] * X[idx, , drop = FALSE])
+    meat <- meat + outer(S_cl, S_cl)
+  }
+  vcov_robust <- bread %*% meat %*% bread
+  se_robust   <- sqrt(diag(vcov_robust))
+
+  tab    <- cbind(Est = fixef(m), LL = fixef(m) - 1.96 * se_robust, UL = fixef(m) + 1.96 * se_robust)
+  or_row <- as.data.frame(t(exp(tab["nocleanwater", ])))
+  or_row$group <- income_labels[as.character(i)]
+  or_row$n     <- nrow(dat)
+  results      <- rbind(results, or_row)
+}
+
+# By global region
+for (i in sort(unique(wrp_complete$GlobalRegion))) {
+  dat <- wrp_complete %>% filter(GlobalRegion == i)
+  m <- glmer(nofood ~ nocleanwater + elementary + hs + adolescent + adult + female + ruralWBB +
+               child + hhsize2 + hhsize3 + incomeq1 + incomeq2 + incomeq3 + incomeq4 +
+               lowincomecountry + lowmidincomecountry + highmidincomecountry +
+               (1 | Country),
+             data = dat, family = binomial, weights = MultinationalWeights,
+             control = glmerControl(optimizer = "bobyqa"), nAGQ = 10)
+
+  X       <- model.matrix(m)
+  fitted_ <- fitted(m)
+  y       <- as.numeric(model.response(model.frame(m)))
+  w       <- dat$MultinationalWeights
+  resid_w <- w * (y - fitted_)
+  bread   <- as.matrix(vcov(m))
+  meat    <- matrix(0, ncol(X), ncol(X))
+  for (cl in unique(dat$Country)) {
+    idx  <- which(dat$Country == cl)
+    S_cl <- colSums(resid_w[idx] * X[idx, , drop = FALSE])
+    meat <- meat + outer(S_cl, S_cl)
+  }
+  vcov_robust <- bread %*% meat %*% bread
+  se_robust   <- sqrt(diag(vcov_robust))
+
+  tab    <- cbind(Est = fixef(m), LL = fixef(m) - 1.96 * se_robust, UL = fixef(m) + 1.96 * se_robust)
+  or_row <- as.data.frame(t(exp(tab["nocleanwater", ])))
+  or_row$group <- region_labels[as.character(i)]
+  or_row$n     <- nrow(dat)
+  results      <- rbind(results, or_row)
+}
+
+Table1 <- results[, c("group", "Est", "LL", "UL", "n")]
+colnames(Table1) <- c("Group", "OR Estimate", "95% CI Lower", "95% CI Upper", "N")
+write.csv(Table1, "Table1.csv", row.names = FALSE)
+
+
+# =============================================================================
+# TABLE 2: DOES WATER INSECURITY PREDICT FOOD HARM AND FOOD WORRY?
+# =============================================================================
+results2 <- data.frame()
+
+income_labels <- c("1" = "Low Income", "2" = "Lower-middle Income", "3" = "Upper-middle Income", "4" = "High Income")
+region_labels <- c("1" = "Eastern Africa", "2" = "Central/Western Africa", "3" = "North Africa",
+                   "4" = "Southern Africa", "5" = "Latin America & Caribbean", "6" = "Northern America",
+                   "7" = "Central Asia", "8" = "East Asia", "9" = "South-eastern Asia",
+                   "10" = "South Asia", "11" = "Middle East", "12" = "Eastern Europe",
+                   "13" = "Northern/Western Europe", "14" = "Southern Europe", "15" = "Australia & New Zealand")
+
+# Overall models
+m_foodharm <- glmer(foodharm ~ both + foodalone + wateralone +
+                      elementary + hs + adolescent + adult + female + ruralWBB +
+                      child + hhsize2 + hhsize3 + incomeq1 + incomeq2 + incomeq3 + incomeq4 +
+                      lowincomecountry + lowmidincomecountry + highmidincomecountry +
+                      (1 | Country),
+                    data = wrp_complete, family = binomial, weights = MultinationalWeights,
+                    control = glmerControl(optimizer = "bobyqa"), nAGQ = 10)
+
+m_foodworry <- glmer(foodworry ~ both + foodalone + wateralone + foodharm +
+                       elementary + hs + adolescent + adult + female + ruralWBB +
+                       child + hhsize2 + hhsize3 + incomeq1 + incomeq2 + incomeq3 + incomeq4 +
+                       lowincomecountry + lowmidincomecountry + highmidincomecountry +
+                       (1 | Country),
+                     data = wrp_complete, family = binomial, weights = MultinationalWeights,
+                     control = glmerControl(optimizer = "bobyqa"), nAGQ = 10)
+
+X       <- model.matrix(m_foodharm)
+fitted_ <- fitted(m_foodharm)
+y       <- as.numeric(model.response(model.frame(m_foodharm)))
+w       <- wrp_complete$MultinationalWeights
+resid_w <- w * (y - fitted_)
+bread   <- as.matrix(vcov(m_foodharm))
+meat    <- matrix(0, ncol(X), ncol(X))
+for (cl in unique(wrp_complete$Country)) {
+  idx  <- which(wrp_complete$Country == cl)
+  S_cl <- colSums(resid_w[idx] * X[idx, , drop = FALSE])
+  meat <- meat + outer(S_cl, S_cl)
+}
+vcov_robust <- bread %*% meat %*% bread
+se_fh       <- sqrt(diag(vcov_robust))
+tab_fh      <- cbind(Est = fixef(m_foodharm), LL = fixef(m_foodharm) - 1.96 * se_fh, UL = fixef(m_foodharm) + 1.96 * se_fh)
+
+X       <- model.matrix(m_foodworry)
+fitted_ <- fitted(m_foodworry)
+y       <- as.numeric(model.response(model.frame(m_foodworry)))
+w       <- wrp_complete$MultinationalWeights
+resid_w <- w * (y - fitted_)
+bread   <- as.matrix(vcov(m_foodworry))
+meat    <- matrix(0, ncol(X), ncol(X))
+for (cl in unique(wrp_complete$Country)) {
+  idx  <- which(wrp_complete$Country == cl)
+  S_cl <- colSums(resid_w[idx] * X[idx, , drop = FALSE])
+  meat <- meat + outer(S_cl, S_cl)
+}
+vcov_robust <- bread %*% meat %*% bread
+se_fw       <- sqrt(diag(vcov_robust))
+tab_fw      <- cbind(Est = fixef(m_foodworry), LL = fixef(m_foodworry) - 1.96 * se_fw, UL = fixef(m_foodworry) + 1.96 * se_fw)
+
+or_row <- data.frame(
+  group = "Global",
+  fh_both_OR  = exp(tab_fh["both", "Est"]),      fh_both_LL  = exp(tab_fh["both", "LL"]),      fh_both_UL  = exp(tab_fh["both", "UL"]),
+  fh_food_OR  = exp(tab_fh["foodalone", "Est"]),  fh_food_LL  = exp(tab_fh["foodalone", "LL"]),  fh_food_UL  = exp(tab_fh["foodalone", "UL"]),
+  fh_water_OR = exp(tab_fh["wateralone", "Est"]), fh_water_LL = exp(tab_fh["wateralone", "LL"]), fh_water_UL = exp(tab_fh["wateralone", "UL"]),
+  fw_both_OR  = exp(tab_fw["both", "Est"]),       fw_both_LL  = exp(tab_fw["both", "LL"]),       fw_both_UL  = exp(tab_fw["both", "UL"]),
+  fw_food_OR  = exp(tab_fw["foodalone", "Est"]),  fw_food_LL  = exp(tab_fw["foodalone", "LL"]),  fw_food_UL  = exp(tab_fw["foodalone", "UL"]),
+  fw_water_OR = exp(tab_fw["wateralone", "Est"]), fw_water_LL = exp(tab_fw["wateralone", "LL"]), fw_water_UL = exp(tab_fw["wateralone", "UL"]),
+  n = nrow(wrp_complete))
+results2 <- rbind(results2, or_row)
+
+# By country income level
+for (i in sort(unique(wrp_complete$wb2021))) {
+  dat <- wrp_complete %>% filter(wb2021 == i)
+
+  m_foodharm <- glmer(foodharm ~ both + foodalone + wateralone +
+                        elementary + hs + adolescent + adult + female + ruralWBB +
+                        child + hhsize2 + hhsize3 + incomeq1 + incomeq2 + incomeq3 + incomeq4 +
+                        lowincomecountry + lowmidincomecountry + highmidincomecountry +
+                        (1 | Country),
+                      data = dat, family = binomial, weights = MultinationalWeights,
+                      control = glmerControl(optimizer = "bobyqa"), nAGQ = 10)
+
+  m_foodworry <- glmer(foodworry ~ both + foodalone + wateralone + foodharm +
+                         elementary + hs + adolescent + adult + female + ruralWBB +
+                         child + hhsize2 + hhsize3 + incomeq1 + incomeq2 + incomeq3 + incomeq4 +
+                         lowincomecountry + lowmidincomecountry + highmidincomecountry +
+                         (1 | Country),
+                       data = dat, family = binomial, weights = MultinationalWeights,
+                       control = glmerControl(optimizer = "bobyqa"), nAGQ = 10)
+
+  X       <- model.matrix(m_foodharm)
+  fitted_ <- fitted(m_foodharm)
+  y       <- as.numeric(model.response(model.frame(m_foodharm)))
+  w       <- dat$MultinationalWeights
+  resid_w <- w * (y - fitted_)
+  bread   <- as.matrix(vcov(m_foodharm))
+  meat    <- matrix(0, ncol(X), ncol(X))
+  for (cl in unique(dat$Country)) {
+    idx  <- which(dat$Country == cl)
+    S_cl <- colSums(resid_w[idx] * X[idx, , drop = FALSE])
+    meat <- meat + outer(S_cl, S_cl)
+  }
+  vcov_robust <- bread %*% meat %*% bread
+  se_fh       <- sqrt(diag(vcov_robust))
+  tab_fh      <- cbind(Est = fixef(m_foodharm), LL = fixef(m_foodharm) - 1.96 * se_fh, UL = fixef(m_foodharm) + 1.96 * se_fh)
+
+  X       <- model.matrix(m_foodworry)
+  fitted_ <- fitted(m_foodworry)
+  y       <- as.numeric(model.response(model.frame(m_foodworry)))
+  w       <- dat$MultinationalWeights
+  resid_w <- w * (y - fitted_)
+  bread   <- as.matrix(vcov(m_foodworry))
+  meat    <- matrix(0, ncol(X), ncol(X))
+  for (cl in unique(dat$Country)) {
+    idx  <- which(dat$Country == cl)
+    S_cl <- colSums(resid_w[idx] * X[idx, , drop = FALSE])
+    meat <- meat + outer(S_cl, S_cl)
+  }
+  vcov_robust <- bread %*% meat %*% bread
+  se_fw       <- sqrt(diag(vcov_robust))
+  tab_fw      <- cbind(Est = fixef(m_foodworry), LL = fixef(m_foodworry) - 1.96 * se_fw, UL = fixef(m_foodworry) + 1.96 * se_fw)
+
+  or_row <- data.frame(
+    group = income_labels[as.character(i)],
+    fh_both_OR  = exp(tab_fh["both", "Est"]),      fh_both_LL  = exp(tab_fh["both", "LL"]),      fh_both_UL  = exp(tab_fh["both", "UL"]),
+    fh_food_OR  = exp(tab_fh["foodalone", "Est"]),  fh_food_LL  = exp(tab_fh["foodalone", "LL"]),  fh_food_UL  = exp(tab_fh["foodalone", "UL"]),
+    fh_water_OR = exp(tab_fh["wateralone", "Est"]), fh_water_LL = exp(tab_fh["wateralone", "LL"]), fh_water_UL = exp(tab_fh["wateralone", "UL"]),
+    fw_both_OR  = exp(tab_fw["both", "Est"]),       fw_both_LL  = exp(tab_fw["both", "LL"]),       fw_both_UL  = exp(tab_fw["both", "UL"]),
+    fw_food_OR  = exp(tab_fw["foodalone", "Est"]),  fw_food_LL  = exp(tab_fw["foodalone", "LL"]),  fw_food_UL  = exp(tab_fw["foodalone", "UL"]),
+    fw_water_OR = exp(tab_fw["wateralone", "Est"]), fw_water_LL = exp(tab_fw["wateralone", "LL"]), fw_water_UL = exp(tab_fw["wateralone", "UL"]),
+    n = nrow(dat))
+  results2 <- rbind(results2, or_row)
+}
+
+# By global region
+for (i in sort(unique(wrp_complete$GlobalRegion))) {
+  dat <- wrp_complete %>% filter(GlobalRegion == i)
+
+  m_foodharm <- glmer(foodharm ~ both + foodalone + wateralone +
+                        elementary + hs + adolescent + adult + female + ruralWBB +
+                        child + hhsize2 + hhsize3 + incomeq1 + incomeq2 + incomeq3 + incomeq4 +
+                        lowincomecountry + lowmidincomecountry + highmidincomecountry +
+                        (1 | Country),
+                      data = dat, family = binomial, weights = MultinationalWeights,
+                      control = glmerControl(optimizer = "bobyqa"), nAGQ = 10)
+
+  m_foodworry <- glmer(foodworry ~ both + foodalone + wateralone + foodharm +
+                         elementary + hs + adolescent + adult + female + ruralWBB +
+                         child + hhsize2 + hhsize3 + incomeq1 + incomeq2 + incomeq3 + incomeq4 +
+                         lowincomecountry + lowmidincomecountry + highmidincomecountry +
+                         (1 | Country),
+                       data = dat, family = binomial, weights = MultinationalWeights,
+                       control = glmerControl(optimizer = "bobyqa"), nAGQ = 10)
+
+  X       <- model.matrix(m_foodharm)
+  fitted_ <- fitted(m_foodharm)
+  y       <- as.numeric(model.response(model.frame(m_foodharm)))
+  w       <- dat$MultinationalWeights
+  resid_w <- w * (y - fitted_)
+  bread   <- as.matrix(vcov(m_foodharm))
+  meat    <- matrix(0, ncol(X), ncol(X))
+  for (cl in unique(dat$Country)) {
+    idx  <- which(dat$Country == cl)
+    S_cl <- colSums(resid_w[idx] * X[idx, , drop = FALSE])
+    meat <- meat + outer(S_cl, S_cl)
+  }
+  vcov_robust <- bread %*% meat %*% bread
+  se_fh       <- sqrt(diag(vcov_robust))
+  tab_fh      <- cbind(Est = fixef(m_foodharm), LL = fixef(m_foodharm) - 1.96 * se_fh, UL = fixef(m_foodharm) + 1.96 * se_fh)
+
+  X       <- model.matrix(m_foodworry)
+  fitted_ <- fitted(m_foodworry)
+  y       <- as.numeric(model.response(model.frame(m_foodworry)))
+  w       <- dat$MultinationalWeights
+  resid_w <- w * (y - fitted_)
+  bread   <- as.matrix(vcov(m_foodworry))
+  meat    <- matrix(0, ncol(X), ncol(X))
+  for (cl in unique(dat$Country)) {
+    idx  <- which(dat$Country == cl)
+    S_cl <- colSums(resid_w[idx] * X[idx, , drop = FALSE])
+    meat <- meat + outer(S_cl, S_cl)
+  }
+  vcov_robust <- bread %*% meat %*% bread
+  se_fw       <- sqrt(diag(vcov_robust))
+  tab_fw      <- cbind(Est = fixef(m_foodworry), LL = fixef(m_foodworry) - 1.96 * se_fw, UL = fixef(m_foodworry) + 1.96 * se_fw)
+
+  or_row <- data.frame(
+    group = region_labels[as.character(i)],
+    fh_both_OR  = exp(tab_fh["both", "Est"]),      fh_both_LL  = exp(tab_fh["both", "LL"]),      fh_both_UL  = exp(tab_fh["both", "UL"]),
+    fh_food_OR  = exp(tab_fh["foodalone", "Est"]),  fh_food_LL  = exp(tab_fh["foodalone", "LL"]),  fh_food_UL  = exp(tab_fh["foodalone", "UL"]),
+    fh_water_OR = exp(tab_fh["wateralone", "Est"]), fh_water_LL = exp(tab_fh["wateralone", "LL"]), fh_water_UL = exp(tab_fh["wateralone", "UL"]),
+    fw_both_OR  = exp(tab_fw["both", "Est"]),       fw_both_LL  = exp(tab_fw["both", "LL"]),       fw_both_UL  = exp(tab_fw["both", "UL"]),
+    fw_food_OR  = exp(tab_fw["foodalone", "Est"]),  fw_food_LL  = exp(tab_fw["foodalone", "LL"]),  fw_food_UL  = exp(tab_fw["foodalone", "UL"]),
+    fw_water_OR = exp(tab_fw["wateralone", "Est"]), fw_water_LL = exp(tab_fw["wateralone", "LL"]), fw_water_UL = exp(tab_fw["wateralone", "UL"]),
+    n = nrow(dat))
+  results2 <- rbind(results2, or_row)
+}
+
+Table2 <- results2
+write.csv(Table2, "Table2.csv", row.names = FALSE)
+
+```
+
+```{r SupportingTables}
+#Table S1 Descriptive Stats
+tableS1 <- data.frame()
+
+# Overall
+or_row <- wrp_complete %>%
+  group_by(foodwaterinsecure) %>%
+  summarise(pct = sum(PROJWT_2021, na.rm = TRUE)) %>%
+  mutate(pct = pct / sum(pct) * 100) %>%
+  pivot_wider(names_from = foodwaterinsecure, values_from = pct)
+or_row$group <- "Global"
+tableS1 <- rbind(tableS1, or_row)
+
+# By country income level
+for (i in sort(unique(wrp_complete$wb2021))) {
+  dat <- wrp_complete %>% filter(wb2021 == i)
+  or_row <- dat %>%
+    group_by(foodwaterinsecure) %>%
+    summarise(pct = sum(PROJWT_2021, na.rm = TRUE)) %>%
+    mutate(pct = pct / sum(pct) * 100) %>%
+    pivot_wider(names_from = foodwaterinsecure, values_from = pct)
+  or_row$group <- income_labels[as.character(i)]
+  tableS1 <- rbind(tableS1, or_row)
+}
+
+# By global region
+for (i in sort(unique(wrp_complete$GlobalRegion))) {
+  dat <- wrp_complete %>% filter(GlobalRegion == i)
+  or_row <- dat %>%
+    group_by(foodwaterinsecure) %>%
+    summarise(pct = sum(PROJWT_2021, na.rm = TRUE)) %>%
+    mutate(pct = pct / sum(pct) * 100) %>%
+    pivot_wider(names_from = foodwaterinsecure, values_from = pct)
+  or_row$group <- region_labels[as.character(i)]
+  tableS1 <- rbind(tableS1, or_row)
+}
+
+# rename columns based on coding: 1=neither, 2=both, 3=water only, 4=food only
+colnames(tableS1)[colnames(tableS1) == "1"] <- "pct_neither"
+colnames(tableS1)[colnames(tableS1) == "2"] <- "pct_both"
+colnames(tableS1)[colnames(tableS1) == "3"] <- "pct_water_alone"
+colnames(tableS1)[colnames(tableS1) == "4"] <- "pct_food_alone"
+
+tableS1 <- tableS1[, c("group", "pct_both", "pct_food_alone", "pct_water_alone", "pct_neither")]
+#write.csv(tableS1, "tableS1.csv", row.names = FALSE)
+
+
+#Table S2
+tableS2 <- data.frame(
+  region = c("Eastern Africa", "Central/Western Africa", "North Africa", "Southern Africa",
+             "Latin America & Caribbean", "Northern America", "Central Asia", "East Asia",
+             "South Asia", "South-eastern Asia", "Middle East", "Eastern Europe",
+             "Northern/Western Europe", "Southern Europe", "Australia & New Zealand"),
+  n_countries = c(7, 13, 2, 2, 18, 2, 6, 6, 6, 9, 8, 10, 16, 12, 2),
+  n_telephone = c(6, 12, 0, 0, 10, 2, 0, 1, 5, 3, 3, 2, 16, 1, 2),
+  n_factoface = c(1, 1, 2, 2, 8, 0, 6, 5, 1, 6, 5, 8, 0, 11, 0),
+  median_response_rate = c("67%", "69%", "68%", "86%", "29%", "6%", "62%", "6%",
+                           "68%", "15%", "30%", "7%", "4%", "9%", "7%")
+)
+#write.csv(tableS2, "tableS2.csv", row.names = FALSE)
+
+#Table S3
+vars <- c("ruralWBB", "incomeq1", "incomeq2", "incomeq3", "incomeq4", "incomeq5",
+          "female", "elementary", "hs", "college",
+          "adolescent", "adult", "olderadult",
+          "hhsize1", "hhsize2", "hhsize3", "child")
+
+# Overall
+overall <- wrp_complete %>%
+  summarise(across(all_of(vars), ~weighted.mean(., PROJWT_2021, na.rm = TRUE) * 100)) %>%
+  mutate(group = "All Countries", n = nrow(wrp_complete))
+
+# By income level
+income_results <- data.frame()
+for (i in sort(unique(wrp_complete$wb2021))) {
+  dat <- wrp_complete %>% filter(wb2021 == i)
+  row <- dat %>%
+    summarise(across(all_of(vars), ~weighted.mean(., PROJWT_2021, na.rm = TRUE) * 100)) %>%
+    mutate(group = income_labels[as.character(i)], n = nrow(dat))
+  income_results <- rbind(income_results, row)
+}
+
+tableS3 <- rbind(overall, income_results)
+tableS3 <- tableS3[, c("group", "n", vars)]
+tableS3_t <- as.data.frame(t(tableS3))
+colnames(tableS3_t) <- tableS3_t["group", ]
+tableS3_t <- tableS3_t[!rownames(tableS3_t) %in% c("group", "n"), ]
+#write.csv(tableS3_t, "tableS3.csv", row.names = FALSE)
+
+#Table S4
+vars <- c("ruralWBB", "incomeq1", "incomeq2", "incomeq3", "incomeq4", "incomeq5",
+          "female", "elementary", "hs", "college",
+          "adolescent", "adult", "olderadult",
+          "hhsize1", "hhsize2", "hhsize3", "child")
+
+tableS4 <- data.frame()
+
+for (i in sort(unique(wrp_complete$GlobalRegion))) {
+  dat <- wrp_complete %>% filter(GlobalRegion == i)
+  row <- dat %>%
+    summarise(across(all_of(vars), ~weighted.mean(., PROJWT_2021, na.rm = TRUE) * 100)) %>%
+    mutate(group = region_labels[as.character(i)], n = nrow(dat))
+  tableS4 <- rbind(tableS4, row)
+}
+
+tableS4 <- tableS4[, c("group", "n", vars)]
+
+# transpose so variables are rows and regions are columns
+tableS4_t <- as.data.frame(t(tableS4))
+colnames(tableS4_t) <- tableS4_t["group", ]
+tableS4_t <- tableS4_t[!rownames(tableS4_t) %in% c("group", "n"), ]
+#write.csv(tableS4_t, "tableS4.csv", row.names = FALSE)
+
+
+# ── TABLE S5: % lacking food by water insecurity status ───────────────────────
+
+calc_s5_row <- function(dat, group_label) {
+  dat_s5 <- dat %>% filter(!is.na(nocleanwater), !is.na(nofood))
+  pcts <- dat_s5 %>%
+    group_by(nocleanwater) %>%
+    summarise(pct = weighted.mean(nofood, PROJWT_2021) * 100, .groups = "drop")
+  pct_water   <- pcts %>% filter(nocleanwater == 1) %>% pull(pct)
+  pct_nowater <- pcts %>% filter(nocleanwater == 0) %>% pull(pct)
+  tab <- xtabs(PROJWT_2021 ~ nofood + nocleanwater, data = dat_s5)
+  chi <- chisq.test(tab, correct = FALSE)
+  data.frame(
+    group               = group_label,
+    pct_lacked_water    = round(pct_water,   0),
+    pct_no_water        = round(pct_nowater, 0),
+    chisq               = round(chi$statistic, 2),
+    p                   = chi$p.value,
+    row.names           = NULL
+  )
+}
+
+tableS5 <- calc_s5_row(wrp_complete, "ALL COUNTRIES")
+
+for (i in sort(unique(wrp_complete$wb2021))) {
+  tableS5 <- rbind(tableS5, calc_s5_row(wrp_complete %>% filter(wb2021 == i), income_labels[as.character(i)]))
+}
+
+for (i in sort(unique(wrp_complete$GlobalRegion))) {
+  tableS5 <- rbind(tableS5, calc_s5_row(wrp_complete %>% filter(GlobalRegion == i), region_labels[as.character(i)]))
+}
+
+write.csv(tableS5, "TableS5.csv", row.names = FALSE)
+
+
+# ── TABLES S6 & S7: % foodharm / foodworry by foodwaterinsecure category ──────
+# foodwaterinsecure: 1=neither, 2=both, 3=water alone, 4=food alone
+# Table columns: (1)both=cat2, (2)food alone=cat4, (3)water alone=cat3, (4)neither=cat1
+# Three chi-squares per row: col1 vs col4, col2 vs col4, col3 vs col4
+
+chi_2x2_weighted <- function(dat, outcome_var, cat_a, cat_b) {
+  sub <- dat %>% filter(foodwaterinsecure %in% c(cat_a, cat_b), !is.na(.data[[outcome_var]]))
+  tab <- xtabs(as.formula(paste("PROJWT_2021 ~", outcome_var, "+ foodwaterinsecure")), data = sub)
+  if (nrow(tab) < 2 | ncol(tab) < 2) return(NA_real_)
+  round(chisq.test(tab, correct = FALSE)$statistic, 2)
+}
+
+calc_s6s7_row <- function(dat, group_label, outcome_var) {
+  dat_f <- dat %>% filter(!is.na(foodwaterinsecure), !is.na(.data[[outcome_var]]))
+  pcts <- dat_f %>%
+    group_by(foodwaterinsecure) %>%
+    summarise(pct = weighted.mean(.data[[outcome_var]], PROJWT_2021) * 100, .groups = "drop")
+  get_pct <- function(cat) {
+    p <- pcts %>% filter(foodwaterinsecure == cat) %>% pull(pct)
+    if (length(p) == 0) NA_real_ else round(p, 0)
+  }
+  data.frame(
+    group                = group_label,
+    pct_both             = get_pct(2),
+    pct_food_alone       = get_pct(4),
+    pct_water_alone      = get_pct(3),
+    pct_neither          = get_pct(1),
+    chi_col1_vs_col4     = chi_2x2_weighted(dat_f, outcome_var, 2, 1),
+    chi_col2_vs_col4     = chi_2x2_weighted(dat_f, outcome_var, 4, 1),
+    chi_col3_vs_col4     = chi_2x2_weighted(dat_f, outcome_var, 3, 1),
+    row.names            = NULL
+  )
+}
+
+tableS6 <- calc_s6s7_row(wrp_complete, "ALL COUNTRIES", "foodharm")
+tableS7 <- calc_s6s7_row(wrp_complete, "ALL COUNTRIES", "foodworry")
+
+for (i in sort(unique(wrp_complete$wb2021))) {
+  lbl <- income_labels[as.character(i)]
+  dat_i <- wrp_complete %>% filter(wb2021 == i)
+  tableS6 <- rbind(tableS6, calc_s6s7_row(dat_i, lbl, "foodharm"))
+  tableS7 <- rbind(tableS7, calc_s6s7_row(dat_i, lbl, "foodworry"))
+}
+
+for (i in sort(unique(wrp_complete$GlobalRegion))) {
+  lbl <- region_labels[as.character(i)]
+  dat_r <- wrp_complete %>% filter(GlobalRegion == i)
+  tableS6 <- rbind(tableS6, calc_s6s7_row(dat_r, lbl, "foodharm"))
+  tableS7 <- rbind(tableS7, calc_s6s7_row(dat_r, lbl, "foodworry"))
+}
+
+tableS6 <- tableS6 %>% distinct(group, .keep_all = TRUE)
+tableS7 <- tableS7 %>% distinct(group, .keep_all = TRUE)
+
+write.csv(tableS6, "TableS6.csv", row.names = FALSE)
+write.csv(tableS7, "TableS7.csv", row.names = FALSE)
+
+```
+
+```{r SupportingFigures}
+#Figure 2
+# calculate % lacking food by water insecurity status, for each group
+calc_food_by_water <- function(dat, group_label) {
+  dat %>%
+    filter(!is.na(nocleanwater) & !is.na(nofood)) %>%
+    group_by(nocleanwater) %>%
+    summarise(pct_food = weighted.mean(nofood, PROJWT_2021, na.rm = TRUE) * 100) %>%
+    mutate(group = group_label)
+}
+
+plot_data <- data.frame()
+
+# Overall
+plot_data <- rbind(plot_data, calc_food_by_water(wrp_complete, "ALL COUNTRIES"))
+
+# By income level
+for (i in sort(unique(wrp_complete$wb2021))) {
+  dat <- wrp_complete %>% filter(wb2021 == i)
+  plot_data <- rbind(plot_data, calc_food_by_water(dat, income_labels[as.character(i)]))
+}
+
+# By global region
+for (i in sort(unique(wrp_complete$GlobalRegion))) {
+  dat <- wrp_complete %>% filter(GlobalRegion == i)
+  plot_data <- rbind(plot_data, calc_food_by_water(dat, region_labels[as.character(i)]))
+}
+
+# set factor order so chart prints in correct top-to-bottom order
+group_order <- c("ALL COUNTRIES",
+                 "Low Income", "Lower-middle Income", "Upper-middle Income", "High Income",
+                 "Eastern Africa", "Central/Western Africa", "North Africa", "Southern Africa",
+                 "Latin America & Caribbean", "Northern America", "Central Asia", "East Asia",
+                 "South-eastern Asia", "South Asia", "Middle East", "Eastern Europe",
+                 "Northern/Western Europe", "Southern Europe", "Australia & New Zealand")
+
+plot_data$group <- factor(plot_data$group, levels = rev(group_order))
+plot_data$water_label <- ifelse(plot_data$nocleanwater == 1, "Lacked clean drinking water", "Did not lack clean drinking water")
+write.csv(plot_data, "Figure2Data.csv", row.names = FALSE)
+
+ggplot(plot_data, aes(x = pct_food, y = group, fill = water_label)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.7),
+           width = 0.6, color = "black") +
+  scale_fill_manual(values = c("Lacked clean drinking water" = "black",
+                                "Did not lack clean drinking water" = "white")) +
+  scale_x_continuous(labels = scales::percent_format(scale = 1),
+                     limits = c(0, 100),
+                     breaks = seq(0, 100, 20)) +
+  labs(x = NULL, y = NULL, fill = NULL,
+       title = "Figure 2: Percent of participants reporting lack of food, among those who reported\nlack of clean drinking water and those who did not") +
+  theme_classic() +
+  theme(legend.position = "bottom",
+        axis.text.y = element_text(size = 9),
+        plot.title = element_text(size = 10))
+
+#Figure 3
+calc_foodharm_by_group <- function(dat, group_label) {
+  dat %>%
+    filter(!is.na(foodwaterinsecure) & !is.na(foodharm)) %>%
+    group_by(foodwaterinsecure) %>%
+    summarise(pct_foodharm = weighted.mean(foodharm, PROJWT_2021, na.rm = TRUE) * 100) %>%
+    mutate(group = group_label)
+}
+
+plot_data3 <- data.frame()
+
+# Overall
+plot_data3 <- rbind(plot_data3, calc_foodharm_by_group(wrp_complete, "OVERALL"))
+
+# By income level
+for (i in sort(unique(wrp_complete$wb2021))) {
+  dat <- wrp_complete %>% filter(wb2021 == i)
+  plot_data3 <- rbind(plot_data3, calc_foodharm_by_group(dat, income_labels[as.character(i)]))
+}
+
+# By global region
+for (i in sort(unique(wrp_complete$GlobalRegion))) {
+  dat <- wrp_complete %>% filter(GlobalRegion == i)
+  plot_data3 <- rbind(plot_data3, calc_foodharm_by_group(dat, region_labels[as.character(i)]))
+}
+
+group_order <- c("OVERALL",
+                 "Low Income", "Lower-middle Income", "Upper-middle Income", "High Income",
+                 "Eastern Africa", "Central/Western Africa", "North Africa", "Southern Africa",
+                 "Latin America & Caribbean", "Northern America", "Central Asia", "East Asia",
+                 "South-eastern Asia", "South Asia", "Middle East", "Eastern Europe",
+                 "Northern/Western Europe", "Southern Europe", "Australia & New Zealand")
+
+plot_data3$group <- factor(plot_data3$group, levels = rev(group_order))
+
+# label and order the four foodwaterinsecure categories
+plot_data3$water_food_label <- factor(plot_data3$foodwaterinsecure,
+                                      levels = c(1, 3, 4, 2),
+                                      labels = c("Lacked neither",
+                                                 "Lacked clean drinking water alone",
+                                                 "Lacked food alone",
+                                                 "Lacked food and clean drinking water"))
+write.csv(plot_data3, "Figure3Data.csv", row.names = FALSE)
+
+ggplot(plot_data3, aes(x = pct_foodharm, y = group, fill = water_food_label)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8),
+           width = 0.7, color = "black") +
+  scale_fill_manual(values = c("Lacked food and clean drinking water" = "black",
+                                "Lacked food alone"                   = "gray40",
+                                "Lacked clean drinking water alone"   = "gray70",
+                                "Lacked neither"                      = "white")) +
+  scale_x_continuous(labels = scales::percent_format(scale = 1),
+                     limits = c(0, 100),
+                     breaks = seq(0, 100, 20)) +
+  labs(x = NULL, y = NULL, fill = NULL,
+       title = "Figure 3: Percent of participants reporting food safety threats, among those who reported\nlack of food and clean drinking water, either alone, or neither") +
+  theme_classic() +
+  theme(legend.position = "bottom",
+        axis.text.y = element_text(size = 9),
+        plot.title = element_text(size = 10),
+        legend.text = element_text(size = 8)) +
+  guides(fill = guide_legend(nrow = 2))
+
+#Figure 4
+calc_foodworry_by_group <- function(dat, group_label) {
+  dat %>%
+    filter(!is.na(foodwaterinsecure) & !is.na(foodworry)) %>%
+    group_by(foodwaterinsecure) %>%
+    summarise(pct_foodworry = weighted.mean(foodworry, PROJWT_2021, na.rm = TRUE) * 100) %>%
+    mutate(group = group_label)
+}
+
+plot_data4 <- data.frame()
+
+# Overall
+plot_data4 <- rbind(plot_data4, calc_foodworry_by_group(wrp_complete, "OVERALL"))
+
+# By income level
+for (i in sort(unique(wrp_complete$wb2021))) {
+  dat <- wrp_complete %>% filter(wb2021 == i)
+  plot_data4 <- rbind(plot_data4, calc_foodworry_by_group(dat, income_labels[as.character(i)]))
+}
+
+# By global region
+for (i in sort(unique(wrp_complete$GlobalRegion))) {
+  dat <- wrp_complete %>% filter(GlobalRegion == i)
+  plot_data4 <- rbind(plot_data4, calc_foodworry_by_group(dat, region_labels[as.character(i)]))
+}
+
+group_order <- c("OVERALL",
+                 "Low Income", "Lower-middle Income", "Upper-middle Income", "High Income",
+                 "Eastern Africa", "Central/Western Africa", "North Africa", "Southern Africa",
+                 "Latin America & Caribbean", "Northern America", "Central Asia", "East Asia",
+                 "South-eastern Asia", "South Asia", "Middle East", "Eastern Europe",
+                 "Northern/Western Europe", "Southern Europe", "Australia & New Zealand")
+
+plot_data4$group <- factor(plot_data4$group, levels = rev(group_order))
+
+plot_data4$water_food_label <- factor(plot_data4$foodwaterinsecure,
+                                      levels = c(1, 3, 4, 2),
+                                      labels = c("Lacked neither",
+                                                 "Lacked clean drinking water alone",
+                                                 "Lacked food alone",
+                                                 "Lacked food and clean drinking water"))
+
+write.csv(plot_data4, "Figure4Data.csv", row.names = FALSE)
+
+ggplot(plot_data4, aes(x = pct_foodworry, y = group, fill = water_food_label)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8),
+           width = 0.7, color = "black") +
+  scale_fill_manual(values = c("Lacked food and clean drinking water" = "black",
+                                "Lacked food alone"                   = "gray40",
+                                "Lacked clean drinking water alone"   = "gray70",
+                                "Lacked neither"                      = "white")) +
+  scale_x_continuous(labels = scales::percent_format(scale = 1),
+                     limits = c(0, 100),
+                     breaks = seq(0, 100, 20)) +
+  labs(x = NULL, y = NULL, fill = NULL,
+       title = "Figure 4: Percent of participants reporting food safety concerns, among those who reported\nlacking food and clean drinking water, lacking food alone, lacking clean drinking water,\nor lacking neither") +
+  theme_classic() +
+  theme(legend.position = "bottom",
+        axis.text.y = element_text(size = 9),
+        plot.title = element_text(size = 10),
+        legend.text = element_text(size = 8)) +
+  guides(fill = guide_legend(nrow = 2))
+```
+
+
+
+
+```{r CountryLevelCorrelations}
+country_data <- read_excel("Countrycomparisons_revision.xls")
+
+# WRP lacking food vs World Bank FIES (n=101 countries)
+cor1 <- cor(country_data[, c("Nofood_WRP", "FIES_World Bank_2021")],
+            method = "spearman", use = "pairwise.complete.obs")
+cat("WRP No Food vs FIES World Bank 2021\n")
+print(round(cor1, 2))
+
+# WRP lacking clean water vs Bethancourt IWISE 12-item and 4-item (n=29 countries)
+cor2 <- cor(country_data[, c("Nowater_WRP", "BethancourtIWISE12", "BethancourtIWISE4")],
+            method = "spearman", use = "pairwise.complete.obs")
+cat("WRP No Water vs Bethancourt IWISE\n")
+print(round(cor2, 2))
+
+# Country income level vs external food/water security indices
+vars_cor3 <- as.data.frame(lapply(
+  country_data[, c("Country income category", "Economist_GFSI", "Safe2022",
+                   "Basic2022", "Limit2022", "Unimpr2022", "Surface2022", "INFORM risk index")],
+  as.numeric))
+
+cor3 <- cor(vars_cor3, method = "spearman", use = "pairwise.complete.obs")
+cat("Country income level vs external measures\n")
+print(round(cor3, 2))
+
+```
+
+
+
+
+
+
