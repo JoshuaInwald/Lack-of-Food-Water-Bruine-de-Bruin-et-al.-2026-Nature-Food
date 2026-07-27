@@ -21,11 +21,11 @@ library(ggplot2)
 library(Hmisc)
 library(mirt)
 library(haven)
-setwd("~/Documents/Food and Water Insecurity") #set working directory to data file location
+# run from repo root; place source data in data/ (see README)
 ```
 
 ```{r DataCleaning}
-wrp <- haven::read_sav("lrf_wrp_2021_full_data.sav") #import correctly-named Lloyd's Register Foundation World Risk Poll SAV datafile 
+wrp <- haven::read_sav("data/lrf_wrp_2021_full_data.sav") #import correctly-named Lloyd's Register Foundation World Risk Poll SAV datafile 
 wrp <- wrp[wrp$Year == 2021, , drop = FALSE] #2021 data only
 colnames(wrp)
 
